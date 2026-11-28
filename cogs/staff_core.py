@@ -14,6 +14,7 @@ STAFF_FILE = "staff.json"
 SETTINGS_FILE = "settings.json"
 
 DEFAULT_COIN = 1
+DEFAULT_TICKET_COIN = 1
 DEFAULT_CURRENCY = "🐾"
 
 STAFF_ROLE_IDS = [
@@ -59,6 +60,11 @@ def coin_per_verify(guild_id: int) -> int:
     return max(0, int(_settings(guild_id).get("verify_coin", DEFAULT_COIN)))
 
 
+def coin_per_ticket(guild_id: int) -> int:
+    """Сколько лапок за один закрытый тикет с ответом."""
+    return max(0, int(_settings(guild_id).get("ticket_coin", DEFAULT_TICKET_COIN)))
+
+
 def staff_currency(guild_id: int) -> str:
     return _settings(guild_id).get("staff_currency", DEFAULT_CURRENCY)
 
@@ -101,10 +107,13 @@ def get_entry(guild_id: int, user_id: int) -> dict:
     e.setdefault("coins", 0)
     e.setdefault("verified_total", 0)
     e.setdefault("verified_today", 0)
+    e.setdefault("tickets_total", 0)
+    e.setdefault("tickets_today", 0)
     e.setdefault("voice_total", 0)
     e.setdefault("voice_today", 0)
     e.setdefault("day", today)
     e.setdefault("voice_day", today)
+    e.setdefault("tickets_day", today)
     e.setdefault("first_seen", today)
 
     if "daily" not in e:
@@ -122,6 +131,9 @@ def get_entry(guild_id: int, user_id: int) -> dict:
     if e["voice_day"] != today:
         e["voice_day"] = today
         e["voice_today"] = 0
+    if e["tickets_day"] != today:
+        e["tickets_day"] = today
+        e["tickets_today"] = 0
 
     _dirty = True
     return e
@@ -175,6 +187,84 @@ def give(guild_id: int, user_id: int, amount: int) -> int:
     e["coins"] = max(0, int(e.get("coins", 0)) + int(amount))
     save_data(force=True)
     return e["coins"]
+
+
+# ── Лапки за тикеты ───────────────────────────────────────────────────────────
+
+COIN_FILE = "ticket_coins.json"
+COIN_MARKER = "roet-coin:"
+
+
+def add_ticket(guild_id: int, user_id: int, amount: int = None):
+    """Тикет с ответом: +лапки и +1 в счётчики. Возвращает (начислено, всего)."""
+    e = get_entry(guild_id, user_id)
+    coins = coin_per_ticket(guild_id) if amount is None else max(0, int(amount))
+    e["tickets_total"] = int(e.get("tickets_total", 0)) + 1
+    e["tickets_today"] = int(e.get("tickets_today", 0)) + 1
+    e["coins"] = int(e.get("coins", 0)) + coins
+    _bump_day(guild_id, user_id, "tickets")
+    save_data(force=True)
+    return coins, e["coins"]
+
+
+def day_tickets(guild_id: int, user_id: int, days: int = 1) -> int:
+    """Сколько тикетов закрыто за последние N дней (включая сегодня)."""
+    e = get_entry(guild_id, user_id)
+    daily = e.get("daily", {})
+    today = datetime.date.today()
+    total = 0
+    for i in range(max(1, days)):
+        key = (today - datetime.timedelta(days=i)).isoformat()
+        total += int((daily.get(key) or {}).get("tickets", 0))
+    return total
+
+
+def parse_coin_reason(reason: str):
+    """Достать (helper_id, ticket_id) из причины удаления тикет-канала.
+
+    Тикет-бот пишет: «Тикет закрыт Имя · roet-coin:<helper>:<ticket>».
+    """
+    if not reason or COIN_MARKER not in reason:
+        return None
+    tail = reason.rsplit(COIN_MARKER, 1)[1].strip()
+    parts = tail.split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        helper_id, ticket_id = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if helper_id <= 0 or ticket_id <= 0:
+        return None
+    return helper_id, ticket_id
+
+
+def claim_ticket_coin(guild_id: int, ticket_id: int) -> bool:
+    """Отметить тикет оплаченным. False — уже платили (повтор после рестарта)."""
+    data = load(COIN_FILE, {})
+    guild = data.setdefault(str(guild_id), {})
+    if str(ticket_id) in guild:
+        return False
+    guild[str(ticket_id)] = int(time.time())
+
+    # Чистим квитанции старше 30 дней, чтобы файл не рос вечно.
+    cutoff = int(time.time()) - 30 * 86400
+    for key in list(guild):
+        try:
+            old = int(guild[key] or 0) < cutoff
+        except (TypeError, ValueError):
+            old = True
+        if old:
+            guild.pop(key, None)
+    save(COIN_FILE, data)
+    return True
+
+
+def award_ticket(guild_id: int, helper_id: int, ticket_id: int):
+    """Начислить за тикет ровно один раз. (coins, total) или None, если уже было."""
+    if not claim_ticket_coin(guild_id, ticket_id):
+        return None
+    return add_ticket(guild_id, helper_id)
 
 
 # ── Магазин ───────────────────────────────────────────────────────────────────

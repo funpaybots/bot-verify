@@ -2,6 +2,7 @@
 """Статистика стаффа: лапки за верификации, время в проходке, магазин плюшек."""
 
 import datetime
+import logging
 import time
 
 import discord
@@ -9,6 +10,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from cogs import staff_core as sc
+
+log = logging.getLogger(__name__)
 
 COLOR = 0xA9C9FF
 
@@ -269,6 +272,7 @@ class Staff(commands.Cog):
                 for member in channel.members:
                     if not member.bot and sc.is_staff(member) and not sc.on_dayoff(guild.id, member.id):
                         sc.voice_start(guild.id, member.id)
+        await self._backfill_ticket_coins()
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -287,6 +291,61 @@ class Staff(commands.Cog):
         elif was_in and not now_in:
             sc.voice_stop(guild.id, member.id)
 
+    # ── Лапки за тикеты ───────────────────────────────────────────────────
+
+    async def _pay_for_ticket(self, entry: discord.AuditLogEntry):
+        """Тикет закрыт — начислить тому, кто отвечал. Один раз на тикет."""
+        if entry.action is not discord.AuditLogAction.channel_delete:
+            return None
+        parsed = sc.parse_coin_reason(entry.reason)
+        if parsed is None:
+            return None
+        helper_id, ticket_id = parsed
+        paid = sc.award_ticket(entry.guild.id, helper_id, ticket_id)
+        if paid is None:
+            return None
+        coins, total = paid
+        log.info(
+            "Тикет %s: <@%s> +%s %s (всего %s)",
+            ticket_id, helper_id, coins, sc.staff_currency(entry.guild.id), total,
+        )
+        return coins, total
+
+    @commands.Cog.listener()
+    async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry):
+        try:
+            await self._pay_for_ticket(entry)
+        except Exception:  # noqa: BLE001 — чужая запись в журнале не должна ронять ког
+            log.exception("Не смог начислить лапки за тикет")
+
+    async def _backfill_ticket_coins(self):
+        """Догоняем тикеты, закрытые пока бот лежал или перезапускался."""
+        if getattr(self, "_coins_backfilled", False):
+            return
+        self._coins_backfilled = True
+
+        now = discord.utils.utcnow()
+        for guild in self.bot.guilds:
+            me = guild.me
+            if me is None or not me.guild_permissions.view_audit_log:
+                log.warning(
+                    "Гильдия %s: нет права «Просмотр журнала аудита» — "
+                    "лапки за тикеты начисляться не будут",
+                    guild.id,
+                )
+                continue
+            try:
+                async for entry in guild.audit_logs(
+                    limit=100, action=discord.AuditLogAction.channel_delete
+                ):
+                    if (now - entry.created_at).total_seconds() > 86400:
+                        break
+                    await self._pay_for_ticket(entry)
+            except discord.Forbidden:
+                log.warning("Гильдия %s: журнал аудита закрыт", guild.id)
+            except discord.HTTPException:
+                log.warning("Гильдия %s: не смог прочитать журнал аудита", guild.id)
+
     # ── Статистика ────────────────────────────────────────────────────────
 
     @app_commands.command(name="staff_stats", description="Статистика стаффа: лапки, верификации, время в проходке")
@@ -302,6 +361,8 @@ class Staff(commands.Cog):
 
         verified_today, voice_today = sc.day_stat(guild_id, member.id, 1)
         verified_week, voice_week = sc.day_stat(guild_id, member.id, 7)
+        tickets_today = sc.day_tickets(guild_id, member.id, 1)
+        tickets_week = sc.day_tickets(guild_id, member.id, 7)
         live = sc.voice_live(guild_id, member.id)
         voice_today += live
         voice_week += live
@@ -320,6 +381,11 @@ class Staff(commands.Cog):
             inline=True,
         )
         embed.add_field(
+            name="Тикетов",
+            value=f"сегодня **{_fmt(tickets_today)}**\nза 7 дней **{_fmt(tickets_week)}**",
+            inline=True,
+        )
+        embed.add_field(
             name="В проходке",
             value=(
                 f"сегодня **{_span(voice_today)}**{' 🎧' if live else ''}\n"
@@ -335,7 +401,7 @@ class Staff(commands.Cog):
                 value=f"до **{until}**\nверификации закрыты",
                 inline=True,
             )
-        embed.set_footer(text=f"1 верификация = {_fmt(sc.coin_per_verify(guild_id))} {cur}")
+        embed.set_footer(text=f"1 верификация = {_fmt(sc.coin_per_verify(guild_id))} {cur} · 1 тикет = {_fmt(sc.coin_per_ticket(guild_id))} {cur}")
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="staff_top", description="Топ стаффа по лапкам")
@@ -347,7 +413,7 @@ class Staff(commands.Cog):
         rows = sc.top(guild_id, 10)
         if not rows:
             await interaction.response.send_message(
-                "Пока пусто — лапки капают за верификации.", ephemeral=True
+                "Пока пусто — лапки капают за верификации и тикеты.", ephemeral=True
             )
             return
 
@@ -358,10 +424,11 @@ class Staff(commands.Cog):
             lines.append(
                 f"{medals[i]} <@{uid}> — **{_fmt(info.get('coins', 0))} {cur}**"
                 f" · {_fmt(info.get('verified_total', 0))} вериф."
+                f" · {_fmt(info.get('tickets_total', 0))} тик."
                 f" · {_span(info.get('voice_total', 0))}"
             )
         embed = _embed("🏆 Топ стаффа", "\n".join(lines))
-        embed.set_footer(text=f"1 верификация = {_fmt(sc.coin_per_verify(guild_id))} {cur}")
+        embed.set_footer(text=f"1 верификация = {_fmt(sc.coin_per_verify(guild_id))} {cur} · 1 тикет = {_fmt(sc.coin_per_ticket(guild_id))} {cur}")
         await interaction.response.send_message(embed=embed)
 
     # ── Магазин ───────────────────────────────────────────────────────────
@@ -400,6 +467,7 @@ class Staff(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
         coin="Сколько лапок за одну верификацию",
+        ticket_coin="Сколько лапок за один закрытый тикет с ответом",
         currency="Название валюты стаффа",
         role_price="Цена своей роли",
         dayoff_price="Цена отгула",
@@ -411,6 +479,7 @@ class Staff(commands.Cog):
         self,
         interaction: discord.Interaction,
         coin: app_commands.Range[int, 0, 1000] = None,
+        ticket_coin: app_commands.Range[int, 0, 1000] = None,
         currency: str = None,
         role_price: app_commands.Range[int, 0, 100000] = None,
         dayoff_price: app_commands.Range[int, 0, 100000] = None,
@@ -420,6 +489,7 @@ class Staff(commands.Cog):
         sc.set_settings(
             interaction.guild.id,
             verify_coin=coin,
+            ticket_coin=ticket_coin,
             staff_currency=(currency[:20] if currency else None),
             staff_role_price=role_price,
             staff_dayoff_price=dayoff_price,
@@ -431,6 +501,7 @@ class Staff(commands.Cog):
             embed=_embed(
                 "⚙️ Настройки стаффа",
                 f"За верификацию: **{_fmt(sc.coin_per_verify(interaction.guild.id))} {cur}**\n"
+                f"За тикет: **{_fmt(sc.coin_per_ticket(interaction.guild.id))} {cur}**\n"
                 f"Своя роль: **{_fmt(sc.role_price(interaction.guild.id))} {cur}**\n"
                 f"Отгул на {sc.dayoff_days(interaction.guild.id)} дн.: "
                 f"**{_fmt(sc.dayoff_price(interaction.guild.id))} {cur}**",

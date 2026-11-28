@@ -610,25 +610,44 @@ check(
 
 # Из проходки вытаскиваем к людям
 fresh = _FriendMember(801, passage, fguild)
-asyncio.run(verify_cog.VerifyView._send_to_friends(None, _FriendInter(fguild), fresh))
+asyncio.run(verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(fguild), fresh))
 check("moves verified out of passage", fresh.moved_to is fun, str(fresh.moved_to))
 
 # Уже сидит с людьми в обычном войсе — не дёргаем
 settled = _FriendMember(802, fun, fguild)
-asyncio.run(verify_cog.VerifyView._send_to_friends(None, _FriendInter(fguild), settled))
+asyncio.run(verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(fguild), settled))
 check("keeps member who already has company", settled.moved_to is None, str(settled.moved_to))
 
 # Не в войсе — переносить некуда
 offline = _FriendMember(803, None, fguild)
-asyncio.run(verify_cog.VerifyView._send_to_friends(None, _FriendInter(fguild), offline))
+asyncio.run(verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(fguild), offline))
 check("does nothing when not in voice", offline.moved_to is None)
 
 # Нет права «Перемещать участников» — молчим
 noperm_guild = _FriendGuild([passage, fun])
 noperm_guild.me = type("Me", (), {"guild_permissions": FakePerms(False)})()
 noperm = _FriendMember(804, passage, noperm_guild)
-asyncio.run(verify_cog.VerifyView._send_to_friends(None, _FriendInter(noperm_guild), noperm))
+asyncio.run(verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(noperm_guild), noperm))
 check("needs move permission", noperm.moved_to is None)
+
+# Обёртка не должна бросать: перенос — бонус, а не критичный шаг верификации
+class _FriendsProbe:
+    _send_to_friends = verify_cog.VerifyView._send_to_friends
+    _send_to_friends_unsafe = verify_cog.VerifyView._send_to_friends_unsafe
+
+
+class _ExplodingMember:
+    @property
+    def voice(self):
+        raise RuntimeError("boom")
+
+
+crashed = ""
+try:
+    asyncio.run(_FriendsProbe()._send_to_friends(_FriendInter(fguild), _ExplodingMember()))
+except Exception as exc:  # noqa: BLE001
+    crashed = f"{type(exc).__name__}: {exc}"
+check("move never raises", crashed == "", crashed)
 
 # Поиск каналов для карты сервера
 class _FakeCh:
@@ -741,6 +760,59 @@ field_names = [f.name for f in embed.fields]
 check("hint field in card", "🧭 Подсказка по правилам Discord" in field_names, str(field_names))
 check("account age field in card", "🗓 Аккаунт" in field_names, str(field_names))
 check("build in card footer", "сборка" in (embed.footer.text or ""), str(embed.footer.text))
+
+# ── Лапки за тикеты ──────────────────────────────────────────────────────────
+
+import asyncio
+
+import discord
+
+from cogs import staff as staff_cog
+
+sc.set_settings(888, ticket_coin=3, staff_currency="🐾")
+check("ticket coin from settings", sc.coin_per_ticket(888) == 3)
+check("ticket coin default", sc.coin_per_ticket(889) == sc.DEFAULT_TICKET_COIN)
+
+reason = "Тикет закрыт Кекс#0001 · roet-coin:555:100500"
+check("parse coin reason", sc.parse_coin_reason(reason) == (555, 100500), str(sc.parse_coin_reason(reason)))
+check("parse plain close", sc.parse_coin_reason("Тикет закрыт Кекс#0001") is None)
+check("parse empty", sc.parse_coin_reason(None) is None)
+check("parse garbage", sc.parse_coin_reason("roet-coin:abc:def") is None)
+check("parse zero helper", sc.parse_coin_reason("roet-coin:0:5") is None)
+check("parse missing ticket", sc.parse_coin_reason("roet-coin:5") is None)
+check("parse extra colons", sc.parse_coin_reason("roet-coin:5:6:7") is None)
+
+paid = sc.award_ticket(888, 555, 100500)
+check("ticket paid once", paid == (3, 3), str(paid))
+check("ticket not paid twice", sc.award_ticket(888, 555, 100500) is None)
+check("ticket day counter", sc.day_tickets(888, 555, 1) == 1)
+check("ticket total counter", sc.get_entry(888, 555)["tickets_total"] == 1)
+
+sc.award_ticket(888, 555, 100501)
+check("second ticket counts", sc.day_tickets(888, 555, 7) == 2)
+check("coins add up", sc.get_entry(888, 555)["coins"] == 6)
+check("verify counters untouched", sc.get_entry(888, 555)["verified_total"] == 0)
+
+
+class _CoinEntry:
+    def __init__(self, text, action=None):
+        self.reason = text
+        self.action = action or discord.AuditLogAction.channel_delete
+        self.guild = type("G", (), {"id": 888})()
+
+
+def _pay(text, action=None):
+    return asyncio.run(staff_cog.Staff._pay_for_ticket(None, _CoinEntry(text, action)))
+
+
+first = _pay(reason.replace("100500", "200200"))
+check("listener pays", first == (3, 9), str(first))
+check("listener dedup", _pay(reason.replace("100500", "200200")) is None)
+check(
+    "listener ignores other actions",
+    _pay(reason.replace("100500", "200201"), action=discord.AuditLogAction.kick) is None,
+)
+check("listener ignores plain reason", _pay("Тикет закрыт Кекс#0001") is None)
 
 print(f"\nВсего провалов: {len(fails)}")
 if fails:

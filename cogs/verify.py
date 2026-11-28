@@ -576,7 +576,16 @@ class VerifyView(discord.ui.View):
         self.done = False
 
     async def _send_to_friends(self, interaction, member):
-        """Верифицировали — вытаскиваем из проходки туда, где уже есть люди."""
+        """Верифицировали — вытаскиваем из проходки туда, где уже есть люди.
+
+        Никогда не бросает: перенос не должен мешать начислению лапок и ответу.
+        """
+        try:
+            await self._send_to_friends_unsafe(interaction, member)
+        except Exception:  # noqa: BLE001 — перенос это приятный бонус, не критичный шаг
+            logger.exception("Не смог перенести верифицированного к людям")
+
+    async def _send_to_friends_unsafe(self, interaction, member):
         voice = getattr(member, "voice", None)
         current = getattr(voice, "channel", None) if voice is not None else None
         if current is None:
