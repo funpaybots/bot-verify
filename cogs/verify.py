@@ -143,9 +143,10 @@ FRIENDS_SKIP_HINTS = (
 )
 
 
-def _random_voice_with_people(guild, exclude=None):
-    """Случайный войс, где уже есть живые люди и есть место."""
-    options = []
+def _random_friend_voice(guild, exclude=None):
+    """Куда кинуть верифицированного: сначала к людям, а если таких нет — в пустой войс."""
+    busy = []
+    empty = []
     for channel in getattr(guild, "voice_channels", []):
         name = (getattr(channel, "name", "") or "").lower()
         if any(hint in name for hint in FRIENDS_SKIP_HINTS):
@@ -153,13 +154,15 @@ def _random_voice_with_people(guild, exclude=None):
         if exclude is not None and channel.id == exclude.id:
             continue
         members = list(getattr(channel, "members", []) or [])
-        if not any(not m.bot for m in members):
-            continue
         limit = getattr(channel, "user_limit", 0) or 0
         if limit and len(members) >= limit:
             continue
-        options.append(channel)
-    return random.choice(options) if options else None
+        if any(not m.bot for m in members):
+            busy.append(channel)
+        elif not members:
+            empty.append(channel)
+    pool = busy or empty
+    return random.choice(pool) if pool else None
 
 
 async def _sync_passage_overwrites(guild, reason: str = "Проходка: мут роли новичка") -> int:
@@ -599,7 +602,7 @@ class VerifyView(discord.ui.View):
         if perms is None or not perms.move_members:
             return
 
-        target = _random_voice_with_people(member.guild, exclude=current)
+        target = _random_friend_voice(member.guild, exclude=current)
         if target is None:
             return
         try:

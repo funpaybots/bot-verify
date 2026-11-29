@@ -597,21 +597,28 @@ only_bots = _FriendChannel(7005, "боты", [_FriendPerson(5, bot=True)])
 fun = _FriendChannel(7006, "🎉 · посиделки", [_FriendPerson(6), _FriendPerson(7)])
 
 fguild = _FriendGuild([passage, afk, empty, full, only_bots, fun])
-picked = verify_cog._random_voice_with_people(fguild)
+picked = verify_cog._random_friend_voice(fguild)
 check("picks room with people", picked is fun, str(getattr(picked, "name", None)))
-check("never picks passage", verify_cog._random_voice_with_people(_FriendGuild([passage])) is None)
-check("skips empty rooms", verify_cog._random_voice_with_people(_FriendGuild([empty])) is None)
-check("skips full rooms", verify_cog._random_voice_with_people(_FriendGuild([full])) is None)
-check("skips bot-only rooms", verify_cog._random_voice_with_people(_FriendGuild([only_bots])) is None)
+check("never picks passage", verify_cog._random_friend_voice(_FriendGuild([passage])) is None)
+check("falls back to empty room", verify_cog._random_friend_voice(_FriendGuild([empty])) is empty)
+check("prefers people over empty", verify_cog._random_friend_voice(_FriendGuild([empty, fun])) is fun)
+check("skips full rooms", verify_cog._random_friend_voice(_FriendGuild([full])) is None)
+check("skips bot-only rooms", verify_cog._random_friend_voice(_FriendGuild([only_bots])) is None)
 check(
     "excludes current channel",
-    verify_cog._random_voice_with_people(_FriendGuild([fun]), exclude=fun) is None,
+    verify_cog._random_friend_voice(_FriendGuild([fun]), exclude=fun) is None,
 )
 
 # Из проходки вытаскиваем к людям
 fresh = _FriendMember(801, passage, fguild)
 asyncio.run(verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(fguild), fresh))
 check("moves verified out of passage", fresh.moved_to is fun, str(fresh.moved_to))
+
+# Людей нет нигде — кидаем в пустой войс
+lonely_guild = _FriendGuild([passage, empty])
+lonely = _FriendMember(805, passage, lonely_guild)
+asyncio.run(verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(lonely_guild), lonely))
+check("moves verified into empty room", lonely.moved_to is empty, str(lonely.moved_to))
 
 # Уже сидит с людьми в обычном войсе — не дёргаем
 settled = _FriendMember(802, fun, fguild)
