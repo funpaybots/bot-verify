@@ -130,7 +130,7 @@ async def main():
             logger.exception("Не удалось отправить сообщение об ошибке команды")
 
     # Коги (и persistent-вьюхи из их setup) грузим ДО подключения к гейтвею.
-    for ext in ("cogs.verify", "cogs.staff"):
+    for ext in ("cogs.verify", "cogs.staff", "cogs.warnings"):
         await bot.load_extension(ext)
         logger.info("Cog %s загружен", ext.split(".")[-1])
     logger.info("Загружены коги: %s", ", ".join(sorted(bot.cogs)))
