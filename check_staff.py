@@ -853,21 +853,34 @@ check("build in card footer", "сборка" in (embed.footer.text or ""), str(e
 
 # ── Временный недопуск ───────────────────────────────────────────────────────
 
-check("deny human minutes", verify_cog._deny_human(300) == "5 мин", verify_cog._deny_human(300))
+check("deny human minutes", verify_cog._deny_human(300) == "5 минут", verify_cog._deny_human(300))
+check("deny human one minute", verify_cog._deny_human(60) == "1 минута", verify_cog._deny_human(60))
 check("deny human hour", verify_cog._deny_human(3600) == "1 час", verify_cog._deny_human(3600))
-check("deny human hours", verify_cog._deny_human(7200) == "2 ч", verify_cog._deny_human(7200))
+check("deny human hours", verify_cog._deny_human(7200) == "2 часа", verify_cog._deny_human(7200))
+check("deny human five hours", verify_cog._deny_human(5 * 3600) == "5 часов", verify_cog._deny_human(5 * 3600))
+check("deny human day", verify_cog._deny_human(86400) == "1 день", verify_cog._deny_human(86400))
+check("deny human days", verify_cog._deny_human(3 * 86400) == "3 дня", verify_cog._deny_human(3 * 86400))
+check("deny human week", verify_cog._deny_human(7 * 86400) == "7 дней", verify_cog._deny_human(7 * 86400))
 check(
     "deny durations list",
-    [s for _label, s in verify_cog.DENY_DURATIONS] == [300, 600, 900, 1200, 1800, 3600],
+    list(verify_cog.DENY_DURATIONS)
+    == [60, 120, 180, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 259200, 604800, 2592000],
     str(verify_cog.DENY_DURATIONS),
 )
+check("deny durations unique", len(set(verify_cog.DENY_DURATIONS)) == len(verify_cog.DENY_DURATIONS))
 
 deny_view = verify_cog.DenySelectView(
     verify_cog.VerifyView(_FriendMember(900), _FriendMember(901))
 )
 deny_select = deny_view.children[0]
-check("deny select 7 options", len(deny_select.options) == 7, str(len(deny_select.options)))
+check(
+    "deny select all durations plus forever",
+    len(deny_select.options) == len(verify_cog.DENY_DURATIONS) + 1,
+    str(len(deny_select.options)),
+)
+check("deny select under discord limit", len(deny_select.options) <= 25)
 check("deny select has hour", any(o.value == "3600" for o in deny_select.options))
+check("deny select has week", any(o.value == "604800" for o in deny_select.options))
 check("deny select has forever", any(o.value == "0" for o in deny_select.options))
 check("deny modal reason optional", verify_cog.RejectModal.reason.required is False)
 

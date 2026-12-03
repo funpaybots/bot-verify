@@ -31,21 +31,44 @@ TEMP_DENIALS_FILE = "temp_denials.json"
 
 # Сроки временного недопуска (секунды). 0 — навсегда.
 DENY_DURATIONS = (
-    ("5 минут", 5 * 60),
-    ("10 минут", 10 * 60),
-    ("15 минут", 15 * 60),
-    ("20 минут", 20 * 60),
-    ("30 минут", 30 * 60),
-    ("1 час", 60 * 60),
+    60,
+    2 * 60,
+    3 * 60,
+    5 * 60,
+    10 * 60,
+    15 * 60,
+    20 * 60,
+    30 * 60,
+    3600,
+    2 * 3600,
+    3 * 3600,
+    6 * 3600,
+    12 * 3600,
+    86400,
+    3 * 86400,
+    7 * 86400,
+    30 * 86400,
 )
 
 
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
 def _deny_human(seconds: int) -> str:
-    """«10 мин» / «1 час» для текста карточки."""
-    if seconds >= 3600:
+    """«10 минут» / «3 часа» / «7 дней» для текста карточки и кнопки."""
+    if seconds >= 86400 and seconds % 86400 == 0:
+        days = seconds // 86400
+        return f"{days} {_plural(days, 'день', 'дня', 'дней')}"
+    if seconds >= 3600 and seconds % 3600 == 0:
         hours = seconds // 3600
-        return "1 час" if hours == 1 else f"{hours} ч"
-    return f"{max(1, seconds // 60)} мин"
+        return f"{hours} {_plural(hours, 'час', 'часа', 'часов')}"
+    minutes = max(1, seconds // 60)
+    return f"{minutes} {_plural(minutes, 'минута', 'минуты', 'минут')}"
 
 
 def _save_temp_denial(guild_id: int, user_id: int, until: float | None, reason: str = "") -> None:
@@ -731,8 +754,8 @@ class DenySelect(discord.ui.Select):
 
     def __init__(self, view: "VerifyView"):
         options = [
-            discord.SelectOption(label=label, value=str(seconds))
-            for label, seconds in DENY_DURATIONS
+            discord.SelectOption(label=_deny_human(seconds), value=str(seconds))
+            for seconds in DENY_DURATIONS
         ]
         options.append(
             discord.SelectOption(label="Навсегда (бан)", value="0", emoji="⛔")
@@ -829,8 +852,12 @@ class VerifyView(discord.ui.View):
             title = f"⛔ Недопуск на {duration}" if duration else "❌ Недопуск"
             description = f"{self.member.mention} получил отказ от {interaction.user.mention}"
             if until is not None:
+                if deny_seconds >= 86400:
+                    when = until.strftime("%d.%m в %H:%M")
+                else:
+                    when = until.strftime("%H:%M")
                 description += (
-                    f"\nВернуться можно после **{until.strftime('%H:%M')}** — бан снимется сам."
+                    f"\nВернуться можно после **{when}** — бан снимется сам."
                 )
             result_embed = discord.Embed(
                 title=title,
