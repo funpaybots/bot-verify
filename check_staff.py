@@ -32,6 +32,8 @@ class FakePerms:
         self.administrator = admin
         self.mute_members = admin
         self.move_members = admin
+        self.view_channel = admin
+        self.connect = admin
 
 
 class FakeMember:
@@ -556,6 +558,8 @@ class _FriendChannel:
         limit=0,
         category=None,
         everyone_can_connect=True,
+        everyone_can_view=True,
+        denied_ids=(),
     ):
         self.id = cid
         self.name = name
@@ -563,10 +567,16 @@ class _FriendChannel:
         self.user_limit = limit
         self.category = category
         self.everyone_can_connect = everyone_can_connect
+        self.everyone_can_view = everyone_can_view
+        self.denied_ids = set(denied_ids)
 
-    def permissions_for(self, role):
+    def permissions_for(self, target):
         perms = FakePerms(True)
         perms.connect = self.everyone_can_connect
+        perms.view_channel = self.everyone_can_view
+        if getattr(target, "id", None) in self.denied_ids:
+            perms.connect = False
+            perms.view_channel = False
         return perms
 
 
@@ -636,6 +646,10 @@ couple = _FriendChannel(7008, "💗 Аня & Петя", [_FriendPerson(9)])
 room_category = _FriendCategory("🏠˚ Свой уголок")
 in_category = _FriendChannel(7009, "тихая комнатка", [_FriendPerson(10)], category=room_category)
 hidden = _FriendChannel(7010, "закрытая", [_FriendPerson(11)], everyone_can_connect=False)
+closed_view = _FriendChannel(7011, "спрятанная", [_FriendPerson(12)], everyone_can_view=False)
+closed_for_guest = _FriendChannel(
+    7012, "🎉 · своя компания", [_FriendPerson(13)], denied_ids=(14,)
+)
 
 check(
     "skips personal room by emoji",
@@ -652,6 +666,26 @@ check(
 check(
     "skips room closed to everyone",
     verify_cog._random_friend_voice(_FriendGuild([hidden])) is None,
+)
+check(
+    "skips room hidden from everyone",
+    verify_cog._random_friend_voice(_FriendGuild([closed_view])) is None,
+)
+check(
+    "skips room closed to this member",
+    verify_cog._random_friend_voice(
+        _FriendGuild([closed_for_guest]),
+        member=_FriendMember(14, passage, fguild),
+    )
+    is None,
+)
+check(
+    "member check does not block public room",
+    verify_cog._random_friend_voice(
+        _FriendGuild([fun]),
+        member=_FriendMember(15, passage, fguild),
+    )
+    is fun,
 )
 check(
     "personal room does not win over public",

@@ -158,6 +158,22 @@ FRIENDS_SKIP_CATEGORY_HINTS = (
 )
 
 
+def _can_join(channel, target) -> bool:
+    """Может ли target (роль или человек) видеть канал и заходить в него."""
+    permissions_for = getattr(channel, "permissions_for", None)
+    if target is None or not callable(permissions_for):
+        return True
+    try:
+        perms = permissions_for(target)
+    except Exception:  # noqa: BLE001 — приватность не должна ломать перенос
+        return False
+    if getattr(perms, "view_channel", True) is False:
+        return False
+    if getattr(perms, "connect", True) is False:
+        return False
+    return True
+
+
 def _is_personal_voice(channel, guild) -> bool:
     """Личный уголок, парное гнёздышко или канал, закрытый от @everyone.
 
@@ -176,19 +192,12 @@ def _is_personal_voice(channel, guild) -> bool:
     if any(hint in category_name for hint in FRIENDS_SKIP_CATEGORY_HINTS):
         return True
 
-    default_role = getattr(guild, "default_role", None)
-    permissions_for = getattr(channel, "permissions_for", None)
-    if default_role is not None and callable(permissions_for):
-        try:
-            perms = permissions_for(default_role)
-        except Exception:  # noqa: BLE001 — приватность не должна ломать перенос
-            return True
-        if getattr(perms, "connect", True) is False:
-            return True
+    if not _can_join(channel, getattr(guild, "default_role", None)):
+        return True
     return False
 
 
-def _random_friend_voice(guild, exclude=None):
+def _random_friend_voice(guild, exclude=None, member=None):
     """Куда кинуть верифицированного: сначала к людям, а если таких нет — в пустой войс."""
     busy = []
     empty = []
@@ -197,6 +206,9 @@ def _random_friend_voice(guild, exclude=None):
         if any(hint in name for hint in FRIENDS_SKIP_HINTS):
             continue
         if _is_personal_voice(channel, guild):
+            continue
+        # Закрытая от конкретного человека комната (личный запрет, роли) — мимо
+        if member is not None and not _can_join(channel, member):
             continue
         if exclude is not None and channel.id == exclude.id:
             continue
@@ -649,7 +661,7 @@ class VerifyView(discord.ui.View):
         if perms is None or not perms.move_members:
             return
 
-        target = _random_friend_voice(member.guild, exclude=current)
+        target = _random_friend_voice(member.guild, exclude=current, member=member)
         if target is None:
             return
         try:
