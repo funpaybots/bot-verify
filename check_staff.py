@@ -861,10 +861,18 @@ check("deny human five hours", verify_cog._deny_human(5 * 3600) == "5 часов
 check("deny human day", verify_cog._deny_human(86400) == "1 день", verify_cog._deny_human(86400))
 check("deny human days", verify_cog._deny_human(3 * 86400) == "3 дня", verify_cog._deny_human(3 * 86400))
 check("deny human week", verify_cog._deny_human(7 * 86400) == "7 дней", verify_cog._deny_human(7 * 86400))
+check("deny human year", verify_cog._deny_human(365 * 86400) == "1 год", verify_cog._deny_human(365 * 86400))
+check("deny human two years", verify_cog._deny_human(2 * 365 * 86400) == "2 года", verify_cog._deny_human(2 * 365 * 86400))
+check("deny human five years", verify_cog._deny_human(5 * 365 * 86400) == "5 лет", verify_cog._deny_human(5 * 365 * 86400))
 check(
     "deny durations list",
     list(verify_cog.DENY_DURATIONS)
-    == [60, 120, 180, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 259200, 604800, 2592000],
+    == [
+        60, 120, 180, 300, 600, 900, 1200, 1800,
+        3600, 7200, 10800, 21600, 43200,
+        86400, 259200, 604800, 2592000,
+        365 * 86400, 2 * 365 * 86400, 3 * 365 * 86400, 5 * 365 * 86400,
+    ],
     str(verify_cog.DENY_DURATIONS),
 )
 check("deny durations unique", len(set(verify_cog.DENY_DURATIONS)) == len(verify_cog.DENY_DURATIONS))
@@ -881,6 +889,8 @@ check(
 check("deny select under discord limit", len(deny_select.options) <= 25)
 check("deny select has hour", any(o.value == "3600" for o in deny_select.options))
 check("deny select has week", any(o.value == "604800" for o in deny_select.options))
+check("deny select has year", any(o.value == str(365 * 86400) for o in deny_select.options))
+check("deny select has five years", any(o.value == str(5 * 365 * 86400) for o in deny_select.options))
 check("deny select has forever", any(o.value == "0" for o in deny_select.options))
 check("deny modal reason optional", verify_cog.RejectModal.reason.required is False)
 

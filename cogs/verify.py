@@ -48,6 +48,10 @@ DENY_DURATIONS = (
     3 * 86400,
     7 * 86400,
     30 * 86400,
+    365 * 86400,
+    2 * 365 * 86400,
+    3 * 365 * 86400,
+    5 * 365 * 86400,
 )
 
 
@@ -60,7 +64,10 @@ def _plural(n: int, one: str, few: str, many: str) -> str:
 
 
 def _deny_human(seconds: int) -> str:
-    """«10 минут» / «3 часа» / «7 дней» для текста карточки и кнопки."""
+    """«10 минут» / «3 часа» / «7 дней» / «2 года» для текста карточки."""
+    if seconds >= 365 * 86400 and seconds % (365 * 86400) == 0:
+        years = seconds // (365 * 86400)
+        return f"{years} {_plural(years, 'год', 'года', 'лет')}"
     if seconds >= 86400 and seconds % 86400 == 0:
         days = seconds // 86400
         return f"{days} {_plural(days, 'день', 'дня', 'дней')}"
@@ -852,7 +859,9 @@ class VerifyView(discord.ui.View):
             title = f"⛔ Недопуск на {duration}" if duration else "❌ Недопуск"
             description = f"{self.member.mention} получил отказ от {interaction.user.mention}"
             if until is not None:
-                if deny_seconds >= 86400:
+                if deny_seconds >= 365 * 86400:
+                    when = until.strftime("%d.%m.%Y в %H:%M")
+                elif deny_seconds >= 86400:
                     when = until.strftime("%d.%m в %H:%M")
                 else:
                     when = until.strftime("%H:%M")
