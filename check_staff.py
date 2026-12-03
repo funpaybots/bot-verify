@@ -548,11 +548,31 @@ check("cleanup clears expired mute", victim.kw.get("mute") is False, str(victim.
 # ── После верификации: кидаем к людям ────────────────────────────────────────
 
 class _FriendChannel:
-    def __init__(self, cid, name, members=None, limit=0):
+    def __init__(
+        self,
+        cid,
+        name,
+        members=None,
+        limit=0,
+        category=None,
+        everyone_can_connect=True,
+    ):
         self.id = cid
         self.name = name
         self.members = members or []
         self.user_limit = limit
+        self.category = category
+        self.everyone_can_connect = everyone_can_connect
+
+    def permissions_for(self, role):
+        perms = FakePerms(True)
+        perms.connect = self.everyone_can_connect
+        return perms
+
+
+class _FriendCategory:
+    def __init__(self, name):
+        self.name = name
 
 
 class _FriendPerson:
@@ -581,6 +601,7 @@ class _FriendMember:
 class _FriendGuild:
     def __init__(self, channels):
         self.voice_channels = channels
+        self.default_role = FakeRole(0)
         self.me = type("Me", (), {"guild_permissions": FakePerms(True)})()
 
 
@@ -607,6 +628,34 @@ check("skips bot-only rooms", verify_cog._random_friend_voice(_FriendGuild([only
 check(
     "excludes current channel",
     verify_cog._random_friend_voice(_FriendGuild([fun]), exclude=fun) is None,
+)
+
+# Личные уголки и парные «гнёздышки» bot-rooms — не подселяем
+personal = _FriendChannel(7007, "🛋 Вася", [_FriendPerson(8)])
+couple = _FriendChannel(7008, "💗 Аня & Петя", [_FriendPerson(9)])
+room_category = _FriendCategory("🏠˚ Свой уголок")
+in_category = _FriendChannel(7009, "тихая комнатка", [_FriendPerson(10)], category=room_category)
+hidden = _FriendChannel(7010, "закрытая", [_FriendPerson(11)], everyone_can_connect=False)
+
+check(
+    "skips personal room by emoji",
+    verify_cog._random_friend_voice(_FriendGuild([personal])) is None,
+)
+check(
+    "skips couple room by emoji",
+    verify_cog._random_friend_voice(_FriendGuild([couple])) is None,
+)
+check(
+    "skips room in personal category",
+    verify_cog._random_friend_voice(_FriendGuild([in_category])) is None,
+)
+check(
+    "skips room closed to everyone",
+    verify_cog._random_friend_voice(_FriendGuild([hidden])) is None,
+)
+check(
+    "personal room does not win over public",
+    verify_cog._random_friend_voice(_FriendGuild([personal, fun])) is fun,
 )
 
 # Из проходки вытаскиваем к людям

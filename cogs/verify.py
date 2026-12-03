@@ -142,6 +142,51 @@ FRIENDS_SKIP_HINTS = (
     "музык",
 )
 
+# Личные уголки и парные «гнёздышки» bot-rooms: туда новичка не подселяем.
+FRIENDS_SKIP_NAME_HINTS = (
+    "уголок",
+    "гнёздышко",
+    "гнездышко",
+    "приват",
+)
+FRIENDS_SKIP_EMOJI = ("🛋", "💗", "💬")
+FRIENDS_SKIP_CATEGORY_HINTS = (
+    "уголок",
+    "гнёздышк",
+    "гнездышк",
+    "приват",
+)
+
+
+def _is_personal_voice(channel, guild) -> bool:
+    """Личный уголок, парное гнёздышко или канал, закрытый от @everyone.
+
+    bot-rooms создаёт уголки видимыми для всех (гости должны заходить сами),
+    поэтому по одному имени «войс с людьми» их не отличить. Смотрим имя,
+    категорию и право @everyone заходить: если зайти нельзя — не суёмся.
+    """
+    name = (getattr(channel, "name", "") or "").lower()
+    if any(hint in name for hint in FRIENDS_SKIP_NAME_HINTS):
+        return True
+    if any(mark in name for mark in FRIENDS_SKIP_EMOJI):
+        return True
+
+    category = getattr(channel, "category", None)
+    category_name = (getattr(category, "name", "") or "").lower()
+    if any(hint in category_name for hint in FRIENDS_SKIP_CATEGORY_HINTS):
+        return True
+
+    default_role = getattr(guild, "default_role", None)
+    permissions_for = getattr(channel, "permissions_for", None)
+    if default_role is not None and callable(permissions_for):
+        try:
+            perms = permissions_for(default_role)
+        except Exception:  # noqa: BLE001 — приватность не должна ломать перенос
+            return True
+        if getattr(perms, "connect", True) is False:
+            return True
+    return False
+
 
 def _random_friend_voice(guild, exclude=None):
     """Куда кинуть верифицированного: сначала к людям, а если таких нет — в пустой войс."""
@@ -150,6 +195,8 @@ def _random_friend_voice(guild, exclude=None):
     for channel in getattr(guild, "voice_channels", []):
         name = (getattr(channel, "name", "") or "").lower()
         if any(hint in name for hint in FRIENDS_SKIP_HINTS):
+            continue
+        if _is_personal_voice(channel, guild):
             continue
         if exclude is not None and channel.id == exclude.id:
             continue
