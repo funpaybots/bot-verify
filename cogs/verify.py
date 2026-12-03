@@ -27,6 +27,87 @@ from cogs.staff_core import (
 SETTINGS_FILE = "settings.json"
 LOG_FILE = "verify_log.json"
 STAFF_MUTES_FILE = "staff_mutes.json"
+TEMP_DENIALS_FILE = "temp_denials.json"
+
+# Сроки временного недопуска (секунды). 0 — навсегда.
+DENY_DURATIONS = (
+    ("5 минут", 5 * 60),
+    ("10 минут", 10 * 60),
+    ("15 минут", 15 * 60),
+    ("20 минут", 20 * 60),
+    ("30 минут", 30 * 60),
+    ("1 час", 60 * 60),
+)
+
+
+def _deny_human(seconds: int) -> str:
+    """«10 мин» / «1 час» для текста карточки."""
+    if seconds >= 3600:
+        hours = seconds // 3600
+        return "1 час" if hours == 1 else f"{hours} ч"
+    return f"{max(1, seconds // 60)} мин"
+
+
+def _save_temp_denial(guild_id: int, user_id: int, until: float | None, reason: str = "") -> None:
+    """Запомнить временный недопуск, чтобы снять его после рестарта."""
+    data = load(TEMP_DENIALS_FILE, {})
+    users = data.setdefault(str(guild_id), {})
+    if until is None:
+        users.pop(str(user_id), None)
+    else:
+        users[str(user_id)] = {"until": until, "reason": reason}
+    if not users:
+        data.pop(str(guild_id), None)
+    save(TEMP_DENIALS_FILE, data)
+
+
+async def _auto_unban(guild, user_id: int, seconds: float) -> None:
+    """Снять бан, когда срок недопуска истёк."""
+    try:
+        await asyncio.sleep(max(1.0, seconds))
+    except asyncio.CancelledError:
+        return
+    _save_temp_denial(guild.id, user_id, None)
+    try:
+        await guild.unban(discord.Object(id=user_id), reason="Недопуск истёк")
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        pass
+
+
+async def _resume_temp_denials(bot) -> int:
+    """После рестарта: просроченные — разбанить, будущие — досчитать."""
+    data = load(TEMP_DENIALS_FILE, {})
+    now = datetime.datetime.now().timestamp()
+    changed = False
+    resumed = 0
+    for guild_id, users in list(data.items()):
+        try:
+            guild = bot.get_guild(int(guild_id))
+        except (TypeError, ValueError):
+            continue
+        if guild is None:
+            continue
+        for user_id, info in list(users.items()):
+            try:
+                uid = int(user_id)
+                until = float(info.get("until") or 0)
+            except (TypeError, ValueError):
+                users.pop(user_id, None)
+                changed = True
+                continue
+            if until <= now:
+                try:
+                    await guild.unban(discord.Object(id=uid), reason="Недопуск истёк")
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    pass
+                users.pop(user_id, None)
+                changed = True
+            else:
+                asyncio.create_task(_auto_unban(guild, uid, until - now))
+                resumed += 1
+    if changed:
+        save(TEMP_DENIALS_FILE, data)
+    return resumed
 
 logger = logging.getLogger("verify")
 
@@ -612,21 +693,69 @@ async def _safe_respond(interaction: discord.Interaction, embed=None, content=No
     return False
 
 
+async def _safe_followup(interaction: discord.Interaction, content: str) -> bool:
+    """Тихая подсказка после уже отправленного ответа."""
+    try:
+        await interaction.followup.send(content=content, ephemeral=True)
+        return True
+    except discord.HTTPException:
+        return False
+
+
 class RejectModal(discord.ui.Modal, title="Причина недопуска"):
     reason = discord.ui.TextInput(
         label="Причина",
         placeholder="например: не ответил, подозрительный аккаунт...",
-        min_length=1,
+        min_length=0,
         max_length=200,
+        required=False,
     )
 
-    def __init__(self, view: "VerifyView"):
+    def __init__(self, view: "VerifyView", deny_seconds: int = 0):
         super().__init__()
         self.parent_view = view
+        self.deny_seconds = deny_seconds
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        await self.parent_view._apply(interaction, None, reason=self.reason.value)
+        await self.parent_view._apply(
+            interaction,
+            None,
+            reason=(self.reason.value or "").strip(),
+            deny_seconds=self.deny_seconds,
+        )
+
+
+class DenySelect(discord.ui.Select):
+    """Срок недопуска: 5–30 минут или час. 0 — навсегда (старое поведение)."""
+
+    def __init__(self, view: "VerifyView"):
+        options = [
+            discord.SelectOption(label=label, value=str(seconds))
+            for label, seconds in DENY_DURATIONS
+        ]
+        options.append(
+            discord.SelectOption(label="Навсегда (бан)", value="0", emoji="⛔")
+        )
+        super().__init__(placeholder="На сколько недопуск?", options=options)
+        self.parent_view = view
+
+    async def callback(self, interaction: discord.Interaction):
+        if not _is_staff(interaction.user):
+            await interaction.response.send_message("Нет прав.", ephemeral=True)
+            return
+        block = _dayoff_block(interaction)
+        if block:
+            await interaction.response.send_message(block, ephemeral=True)
+            return
+        seconds = int(self.values[0])
+        await interaction.response.send_modal(RejectModal(self.parent_view, seconds))
+
+
+class DenySelectView(discord.ui.View):
+    def __init__(self, view: "VerifyView"):
+        super().__init__(timeout=300)
+        self.add_item(DenySelect(view))
 
 
 class VerifyView(discord.ui.View):
@@ -674,6 +803,7 @@ class VerifyView(discord.ui.View):
         interaction: discord.Interaction,
         gender: str | None,  # 'male', 'female', None=reject
         reason: str = "",
+        deny_seconds: int = 0,
     ):
         if self.done:
             # Кто-то уже нажал (или двойной клик) — отвечаем, чтобы у человека не висело «interaction failed»
@@ -689,10 +819,22 @@ class VerifyView(discord.ui.View):
             await _safe_respond(interaction, embed=embed)
 
         if gender is None:
-            # Недопуск
+            # Недопуск: временный (5–60 мин) или навсегда
+            duration = _deny_human(deny_seconds) if deny_seconds else ""
+            until = (
+                datetime.datetime.now() + datetime.timedelta(seconds=deny_seconds)
+                if deny_seconds
+                else None
+            )
+            title = f"⛔ Недопуск на {duration}" if duration else "❌ Недопуск"
+            description = f"{self.member.mention} получил отказ от {interaction.user.mention}"
+            if until is not None:
+                description += (
+                    f"\nВернуться можно после **{until.strftime('%H:%M')}** — бан снимется сам."
+                )
             result_embed = discord.Embed(
-                title="❌ Недопуск",
-                description=f"{self.member.mention} получил отказ от {interaction.user.mention}",
+                title=title,
+                description=description,
                 color=discord.Color.red(),
                 timestamp=datetime.datetime.now(),
             )
@@ -702,11 +844,21 @@ class VerifyView(discord.ui.View):
             result_embed.add_field(name="ID", value=str(self.member.id), inline=True)
             await edit(result_embed)
 
-            # Бан участника
+            # Бан участника: временный недопуск — это бан с автоснятием
+            ban_reason = f"Недопуск: {reason}" if not duration else f"Недопуск на {duration}: {reason}"
             try:
-                await guild.ban(self.member, reason=f"Недопуск: {reason}", delete_message_days=0)
+                await guild.ban(self.member, reason=ban_reason[:500], delete_message_days=0)
             except discord.Forbidden:
-                pass
+                await _safe_followup(
+                    interaction,
+                    "⚠️ Не смог забанить: нет права «Банить участников» "
+                    "или роль бота ниже роли человека.",
+                )
+                return
+
+            if until is not None:
+                _save_temp_denial(guild.id, self.member.id, until.timestamp(), reason)
+                asyncio.create_task(_auto_unban(guild, self.member.id, deny_seconds))
 
             # Лог в канал
             if log_ch_id:
@@ -810,7 +962,11 @@ class VerifyView(discord.ui.View):
         if block:
             await interaction.response.send_message(block, ephemeral=True)
             return
-        await interaction.response.send_modal(RejectModal(self))
+        await interaction.response.send_message(
+            "На сколько недопуск?",
+            view=DenySelectView(self),
+            ephemeral=True,
+        )
 
     async def on_timeout(self):
         self.done = True
@@ -1044,6 +1200,14 @@ class Verify(commands.Cog):
                 )
             except (discord.Forbidden, discord.HTTPException):
                 continue
+
+        # Временные недопуски: просроченные снять, будущие досчитать после рестарта
+        try:
+            resumed = await _resume_temp_denials(self.bot)
+            if resumed:
+                logger.info("Временные недопуски восстановлены: %s", resumed)
+        except Exception:  # noqa: BLE001 — не должны падать из-за одного гильд-файла
+            logger.exception("Не смог восстановить временные недопуски")
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):

@@ -851,6 +851,45 @@ check("hint field in card", "🧭 Подсказка по правилам Disco
 check("account age field in card", "🗓 Аккаунт" in field_names, str(field_names))
 check("build in card footer", "сборка" in (embed.footer.text or ""), str(embed.footer.text))
 
+# ── Временный недопуск ───────────────────────────────────────────────────────
+
+check("deny human minutes", verify_cog._deny_human(300) == "5 мин", verify_cog._deny_human(300))
+check("deny human hour", verify_cog._deny_human(3600) == "1 час", verify_cog._deny_human(3600))
+check("deny human hours", verify_cog._deny_human(7200) == "2 ч", verify_cog._deny_human(7200))
+check(
+    "deny durations list",
+    [s for _label, s in verify_cog.DENY_DURATIONS] == [300, 600, 900, 1200, 1800, 3600],
+    str(verify_cog.DENY_DURATIONS),
+)
+
+deny_view = verify_cog.DenySelectView(
+    verify_cog.VerifyView(_FriendMember(900), _FriendMember(901))
+)
+deny_select = deny_view.children[0]
+check("deny select 7 options", len(deny_select.options) == 7, str(len(deny_select.options)))
+check("deny select has hour", any(o.value == "3600" for o in deny_select.options))
+check("deny select has forever", any(o.value == "0" for o in deny_select.options))
+check("deny modal reason optional", verify_cog.RejectModal.reason.required is False)
+
+import inspect
+
+check(
+    "apply accepts deny_seconds",
+    "deny_seconds" in inspect.signature(verify_cog.VerifyView._apply).parameters,
+)
+
+verify_cog._save_temp_denial(999, 111, 1234567890.0, "тест")
+check(
+    "temp denial stored",
+    verify_cog.load(verify_cog.TEMP_DENIALS_FILE, {}).get("999", {}).get("111", {}).get("until")
+    == 1234567890.0,
+)
+verify_cog._save_temp_denial(999, 111, None)
+check(
+    "temp denial lifted",
+    "111" not in verify_cog.load(verify_cog.TEMP_DENIALS_FILE, {}).get("999", {}),
+)
+
 # ── Лапки за тикеты ──────────────────────────────────────────────────────────
 
 import asyncio
