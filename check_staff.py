@@ -692,6 +692,89 @@ check(
     verify_cog._random_friend_voice(_FriendGuild([personal, fun])) is fun,
 )
 
+# Публичные войсы, закрытые от @everyone, но открытые роли после верификации
+class _RoleRef:
+    def __init__(self, rid):
+        self.id = rid
+
+
+class _VerifiedOnlyVoice(_FriendChannel):
+    def __init__(self, cid, name, members=None, role_id=0):
+        super().__init__(
+            cid,
+            name,
+            members,
+            everyone_can_connect=False,
+            everyone_can_view=False,
+        )
+        self.role_id = role_id
+
+    def permissions_for(self, target):
+        perms = FakePerms(True)
+        ids = {getattr(r, "id", None) for r in getattr(target, "roles", []) or []}
+        if getattr(target, "id", None) != self.role_id and self.role_id not in ids:
+            perms.view_channel = False
+            perms.connect = False
+        return perms
+
+
+verified_id = 7788
+verified_room = _VerifiedOnlyVoice(
+    7020, "🔊 · посиделки", [_FriendPerson(30)], role_id=verified_id
+)
+v_guild = _FriendGuild([passage, verified_room])
+v_member = _FriendMember(31, passage, v_guild)
+v_member.roles = [_RoleRef(verified_id)]
+check(
+    "verified-only room picked for verified member",
+    verify_cog._random_friend_voice(v_guild, member=v_member) is verified_room,
+)
+asyncio.run(
+    verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(v_guild), v_member)
+)
+check(
+    "moves verified into verified-only room",
+    v_member.moved_to is verified_room,
+    str(v_member.moved_to),
+)
+
+uv_member = _FriendMember(32, passage, v_guild)
+uv_member.roles = [_RoleRef(3)]
+check(
+    "verified-only room skipped without role",
+    verify_cog._random_friend_voice(v_guild, member=uv_member) is None,
+)
+
+# Кэш ролей после выдачи роли мог отставать — _fresh_member ждёт обновления
+class _FreshMember:
+    def __init__(self):
+        self.id = 42
+        self.roles = []
+
+
+class _FreshGuild:
+    def __init__(self, member):
+        self.member = member
+        self.calls = 0
+
+    def get_member(self, uid):
+        self.calls += 1
+        if self.calls >= 3:
+            self.member.roles = [_RoleRef(900)]
+        return self.member
+
+
+fm = _FreshMember()
+fg = _FreshGuild(fm)
+fres = asyncio.run(
+    verify_cog._fresh_member(fg, fm, role=_RoleRef(900), timeout=1.0)
+)
+check(
+    "fresh member waits for role cache",
+    fres is fm and any(r.id == 900 for r in fm.roles) and fg.calls >= 3,
+    str(fg.calls),
+)
+
 # Из проходки вытаскиваем к людям
 fresh = _FriendMember(801, passage, fguild)
 asyncio.run(verify_cog.VerifyView._send_to_friends_unsafe(None, _FriendInter(fguild), fresh))

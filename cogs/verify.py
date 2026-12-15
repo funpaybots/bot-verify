@@ -285,12 +285,15 @@ def _can_join(channel, target) -> bool:
     return True
 
 
-def _is_personal_voice(channel, guild) -> bool:
-    """Личный уголок, парное гнёздышко или канал, закрытый от @everyone.
+def _is_personal_voice(channel, guild, member=None) -> bool:
+    """Личный уголок, парное гнёздышко или канал, куда этому человеку нельзя.
 
-    bot-rooms создаёт уголки видимыми для всех (гости должны заходить сами),
-    поэтому по одному имени «войс с людьми» их не отличить. Смотрим имя,
-    категорию и право @everyone заходить: если зайти нельзя — не суёмся.
+    bot-rooms создаёт уголки с именами «🛋 …» / «💗 …» в своей категории —
+    их ловят подсказки имени и категории. Раньше сюда же записывали любой
+    канал, закрытый от @everyone, и на серверах, где публичные войсы открыты
+    ролям после верификации, бот не кидал новичков вообще никуда. Поэтому
+    если известен человек — проверяем доступ именно ему, а @everyone смотрим
+    только как запасной вариант (без member).
     """
     name = (getattr(channel, "name", "") or "").lower()
     if any(hint in name for hint in FRIENDS_SKIP_NAME_HINTS):
@@ -303,7 +306,8 @@ def _is_personal_voice(channel, guild) -> bool:
     if any(hint in category_name for hint in FRIENDS_SKIP_CATEGORY_HINTS):
         return True
 
-    if not _can_join(channel, getattr(guild, "default_role", None)):
+    target = member if member is not None else getattr(guild, "default_role", None)
+    if not _can_join(channel, target):
         return True
     return False
 
@@ -316,7 +320,7 @@ def _random_friend_voice(guild, exclude=None, member=None):
         name = (getattr(channel, "name", "") or "").lower()
         if any(hint in name for hint in FRIENDS_SKIP_HINTS):
             continue
-        if _is_personal_voice(channel, guild):
+        if _is_personal_voice(channel, guild, member=member):
             continue
         # Закрытая от конкретного человека комната (личный запрет, роли) — мимо
         if member is not None and not _can_join(channel, member):
@@ -333,6 +337,28 @@ def _random_friend_voice(guild, exclude=None, member=None):
             empty.append(channel)
     pool = busy or empty
     return random.choice(pool) if pool else None
+
+
+async def _fresh_member(guild, member, role=None, drop_role=None, timeout: float = 2.0):
+    """Дождаться, пока кэш участника увидит выданную/снятую роль.
+
+    add_roles/remove_roles (atomic) не правят member.roles локально — ждём
+    GUILD_MEMBER_UPDATE, иначе проверка прав считает новичка ещё без роли.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    add_id = getattr(role, "id", None)
+    drop_id = getattr(drop_role, "id", None)
+    fresh = member
+    while True:
+        getter = getattr(guild, "get_member", None)
+        if callable(getter):
+            fresh = getter(member.id) or fresh
+        ids = {getattr(r, "id", 0) for r in getattr(fresh, "roles", []) or []}
+        ok = (add_id is None or add_id in ids) and (drop_id is None or drop_id not in ids)
+        if ok or loop.time() >= deadline:
+            return fresh
+        await asyncio.sleep(0.1)
 
 
 async def _sync_passage_overwrites(guild, reason: str = "Проходка: мут роли новичка") -> int:
@@ -818,15 +844,19 @@ class VerifyView(discord.ui.View):
 
         perms = getattr(getattr(interaction.guild, "me", None), "guild_permissions", None)
         if perms is None or not perms.move_members:
+            logger.warning(
+                "Не переношу %s: у бота нет права «Перемещать участников»", member
+            )
             return
 
         target = _random_friend_voice(member.guild, exclude=current, member=member)
         if target is None:
+            logger.info("После верификации %s некуда перенести: нет подходящих войсов", member)
             return
         try:
             await member.move_to(target, reason="Верифицирован: иди знакомиться")
-        except (discord.Forbidden, discord.HTTPException):
-            pass
+        except (discord.Forbidden, discord.HTTPException) as e:
+            logger.warning("Не смог перенести %s в %s: %s", member, target.id, e)
 
     async def _apply(
         self,
@@ -927,7 +957,10 @@ class VerifyView(discord.ui.View):
                     pass
             await _unmute_guest(self.member, "Верифицирован")
 
-            await self._send_to_friends(interaction, self.member)
+            # Кэш ролей мог не успеть обновиться — иначе проверка прав
+            # решит, что новичок всё ещё без роли, и не найдёт куда кинуть.
+            fresh = await _fresh_member(guild, self.member, role=role, drop_role=uv_role)
+            await self._send_to_friends(interaction, fresh)
 
             # Лог в файл
             log = load(LOG_FILE, {})
