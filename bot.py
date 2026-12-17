@@ -133,6 +133,12 @@ async def main():
     for ext in ("cogs.verify", "cogs.staff", "cogs.warnings"):
         await bot.load_extension(ext)
         logger.info("Cog %s загружен", ext.split(".")[-1])
+    # Сторож: бот на паузе, если хозяина (dev) нет на сервере.
+    try:
+        await bot.load_extension("guard")
+        logger.info("Сторож загружен")
+    except Exception as e:
+        logger.error("ОШИБКА загрузки сторожа: %s", e)
     logger.info("Загружены коги: %s", ", ".join(sorted(bot.cogs)))
 
     await bot.start(token)
