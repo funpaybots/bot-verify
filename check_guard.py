@@ -100,7 +100,7 @@ check("guard disabled no state file", storage.load("guard.json", {}) == {})
 _reset()
 guild = _Guild(member=None)
 bot = _Bot(guild)
-g = guard_mod.Guard(bot, guild_id=1, owner_id=5, misses=3)
+g = guard_mod.Guard(bot, guild_id=1, owner_id=5, role_id=0, misses=3)
 check("guard enabled", g.enabled)
 asyncio.run(g.check_once())
 check("guard one miss no pause", g.misses == 1 and not g.paused)
@@ -113,7 +113,7 @@ check("guard pause saved", storage.load("guard.json", {}).get("paused") is True)
 check("guard status paused", "Пауза" in g.status_line())
 
 # ── Пауза переживает рестарт ────────────────────────────────────────────────
-g2 = guard_mod.Guard(_Bot(_Guild(member=None)), guild_id=1, owner_id=5)
+g2 = guard_mod.Guard(_Bot(_Guild(member=None)), guild_id=1, owner_id=5, role_id=0)
 check("guard pause survives restart", g2.paused and "нет на сервере" in g2.reason)
 
 # ── Вернулся — оживает сам ──────────────────────────────────────────────────
@@ -130,6 +130,7 @@ g3 = guard_mod.Guard(
     _Bot(_Guild(member=_Member([_Role(1, "everyone")]))),
     guild_id=1,
     owner_id=5,
+    role_id=0,
     misses=2,
 )
 asyncio.run(g3.check_once())
@@ -143,7 +144,7 @@ check("guard no role status", "Пауза" in g3.status_line())
 _reset()
 member = _Member([_Role(777, " Dev ")])
 g4 = guard_mod.Guard(
-    _Bot(_Guild(member=member)), guild_id=1, owner_id=5, misses=3
+    _Bot(_Guild(member=member)), guild_id=1, owner_id=5, role_id=0, misses=3
 )
 check("guard role by name case-insensitive", g4.has_role(member))
 g5 = guard_mod.Guard(
@@ -165,6 +166,7 @@ g6 = guard_mod.Guard(
     _Bot(_Guild(error=discord.HTTPException(_Resp(500, "Server Error"), "boom"))),
     guild_id=1,
     owner_id=5,
+    role_id=0,
     misses=2,
 )
 check("guard network error ignored", asyncio.run(g6.check_once()) is None)
@@ -174,7 +176,7 @@ check("guard timeout ignored", asyncio.run(g6.check_once()) is None)
 check("guard timeout no miss", g6.misses == 0 and not g6.paused)
 
 # ── Гейт команд ─────────────────────────────────────────────────────────────
-g7 = guard_mod.Guard(_Bot(_Guild(member=None)), guild_id=1, owner_id=5, misses=1)
+g7 = guard_mod.Guard(_Bot(_Guild(member=None)), guild_id=1, owner_id=5, role_id=0, misses=1)
 asyncio.run(g7.check_once())
 inter = _inter("balance")
 allowed = asyncio.run(g7.interaction_check(inter))
@@ -195,11 +197,36 @@ check(
     asyncio.run(g7.interaction_check(_inter("balance"))) is True,
 )
 
+# ── ID хозяина и роли прошиты в коде ───────────────────────────────────────
+_reset()
+gd = guard_mod.Guard(_Bot(_Guild(member=None)), guild_id=1)
+check(
+    "guard default owner id",
+    gd.owner_id == 677219386066599938,
+    str(gd.owner_id),
+)
+check(
+    "guard default dev role id",
+    gd.role_id == 1573687750647881768,
+    str(gd.role_id),
+)
+check("guard default enabled", gd.enabled)
+check(
+    "guard default role by id",
+    gd.has_role(_Member([_Role(1573687750647881768, "переименовали")])),
+)
+os.environ["OWNER_ID"] = "42"
+try:
+    ge = guard_mod.Guard(_Bot(_Guild()), guild_id=1)
+finally:
+    os.environ.pop("OWNER_ID", None)
+check("guard env overrides default owner", ge.owner_id == 42, str(ge.owner_id))
+
 # ── Настройки из env ────────────────────────────────────────────────────────
 os.environ["GUARD_MINUTES"] = "2"
 os.environ["GUARD_MISSES"] = "5"
 try:
-    g8 = guard_mod.Guard(_Bot(_Guild()), guild_id=1, owner_id=5)
+    g8 = guard_mod.Guard(_Bot(_Guild()), guild_id=1, owner_id=5, role_id=0)
 finally:
     os.environ.pop("GUARD_MINUTES", None)
     os.environ.pop("GUARD_MISSES", None)
@@ -209,7 +236,7 @@ check("guard env misses", g8.misses_to_pause == 5)
 # ── /guard: команда отвечает статусом ───────────────────────────────────────
 _reset()
 guild9 = _Guild(member=_Member([_Role(9, "dev")]))
-g9 = guard_mod.Guard(_Bot(guild9), guild_id=1, owner_id=5, misses=3)
+g9 = guard_mod.Guard(_Bot(guild9), guild_id=1, owner_id=5, role_id=0, misses=3)
 cog = guard_mod.GuardCog(_Bot(guild9))
 cog.guard = g9
 inter9 = _inter("guard")

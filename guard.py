@@ -31,6 +31,8 @@ log = logging.getLogger(__name__)
 
 STATE_FILE = "guard.json"
 DEFAULT_GUILD_ID = 1573386089467748482
+DEFAULT_OWNER_ID = 677219386066599938
+DEFAULT_DEV_ROLE_ID = 1573687750647881768
 DEFAULT_ROLE_NAME = "dev"
 DEFAULT_MINUTES = 10
 DEFAULT_MISSES = 3
@@ -71,8 +73,14 @@ class Guard:
                  role_name=DEFAULT_ROLE_NAME, minutes=None, misses=None):
         self.bot = bot
         self.guild_id = int(guild_id or _guild_from_config())
-        self.owner_id = int(owner_id if owner_id is not None else _env_int("OWNER_ID"))
-        self.role_id = int(role_id if role_id is not None else _env_int("DEV_ROLE_ID"))
+        self.owner_id = int(
+            owner_id if owner_id is not None
+            else (_env_int("OWNER_ID") or DEFAULT_OWNER_ID)
+        )
+        self.role_id = int(
+            role_id if role_id is not None
+            else (_env_int("DEV_ROLE_ID") or DEFAULT_DEV_ROLE_ID)
+        )
         self.role_name = (role_name or DEFAULT_ROLE_NAME).strip().lower()
         self.check_seconds = max(60, (minutes or _env_int("GUARD_MINUTES", DEFAULT_MINUTES)) * 60)
         self.misses_to_pause = max(1, misses or _env_int("GUARD_MISSES", DEFAULT_MISSES))
